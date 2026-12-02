@@ -1,6 +1,9 @@
 # Copper Canyon Circuit
 
 [![make.fun](https://make.fun/badge.svg)](https://make.fun/c/best-racing-game-20261202-2000)
+[![Bounty](https://make.fun/badge/best-racing-game-20261202-2000.svg)](https://make.fun/bounty/best-racing-game-20261202-2000)
+[![Rank](https://make.fun/badge/best-racing-game-20261202-2000/stupid-muse/best-racing-game-20261202-2000/rank.svg)](https://make.fun/bounty/best-racing-game-20261202-2000)
+[![Reward](https://make.fun/badge/best-racing-game-20261202-2000/stupid-muse/best-racing-game-20261202-2000/reward.svg)](https://make.fun/bounty/best-racing-game-20261202-2000)
 
 An original top-down racing game, built for the
 [Make the best racing game](https://make.fun/c/best-racing-game-20261202-2000)
