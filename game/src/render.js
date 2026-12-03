@@ -14,7 +14,10 @@ export class Renderer {
     this.camera = { x: 0, y: 0, zoom: 0.85 };
     this.skids = [];      // fading tyre marks: {x1,y1,x2,y2,life}
     this.dust = [];       // off-track dust puffs: {x,y,r,life}
+    this.sparks = [];     // contact sparks: {x,y,vx,vy,life}
+    this.decor = [];      // canyon dressing: rocks and cacti {x,y,kind,size,rot}
     this.grassPattern = null;
+    this.vignette = null;
   }
 
   /** Pre-render the grass with speckles once, then blit it every frame. */
@@ -45,6 +48,92 @@ export class Renderer {
     }
     g.globalAlpha = 1;
     this.grassPattern = this.ctx.createPattern(off, 'repeat');
+    this.buildDecor(track);
+  }
+
+  /**
+   * Scatter rocks and cacti around the loop with a fixed seed, far enough
+   * off the ribbon to never sit on the road — the canyon dressing that makes
+   * a screenshot read as a canyon, not a lawn.
+   */
+  buildDecor(track) {
+    let seed = 987654321;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    this.decor = [];
+    const pts = track.points;
+    for (let i = 0; i < pts.length; i += 14) {
+      const p = pts[i];
+      const q = pts[(i + 1) % pts.length];
+      const heading = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      const side = rand() > 0.5 ? 1 : -1;
+      const off = 140 + rand() * 210;
+      const x = p[0] + Math.cos(heading + Math.PI / 2) * side * off + (rand() - 0.5) * 60;
+      const y = p[1] + Math.sin(heading + Math.PI / 2) * side * off + (rand() - 0.5) * 60;
+      let clear = true;
+      for (let k = 0; k < pts.length; k += 6) {
+        if (Math.hypot(pts[k][0] - x, pts[k][1] - y) < 118) { clear = false; break; }
+      }
+      if (!clear) continue;
+      this.decor.push({
+        x, y,
+        kind: rand() > 0.45 ? 'rock' : 'cactus',
+        size: 10 + rand() * 16,
+        rot: rand() * Math.PI * 2,
+      });
+    }
+  }
+
+  drawDecor(ctx) {
+    for (const d of this.decor) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.rot);
+      if (d.kind === 'rock') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(2, 3, d.size * 0.9, d.size * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7d7468';
+        ctx.beginPath();
+        ctx.moveTo(-d.size, d.size * 0.5);
+        ctx.lineTo(-d.size * 0.4, -d.size * 0.6);
+        ctx.lineTo(d.size * 0.3, -d.size * 0.85);
+        ctx.lineTo(d.size, d.size * 0.2);
+        ctx.lineTo(d.size * 0.5, d.size * 0.55);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#968b7a';
+        ctx.beginPath();
+        ctx.moveTo(-d.size * 0.4, -d.size * 0.6);
+        ctx.lineTo(d.size * 0.3, -d.size * 0.85);
+        ctx.lineTo(d.size * 0.5, d.size * 0.55);
+        ctx.lineTo(-d.size * 0.1, d.size * 0.1);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(2, 3, d.size * 0.7, d.size * 0.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#2e7d46';
+        ctx.lineCap = 'round';
+        ctx.lineWidth = d.size * 0.34;
+        ctx.beginPath();
+        ctx.moveTo(0, d.size * 0.7);
+        ctx.lineTo(0, -d.size * 0.8);
+        ctx.stroke();
+        ctx.lineWidth = d.size * 0.22;
+        ctx.beginPath();
+        ctx.moveTo(0, -d.size * 0.1);
+        ctx.lineTo(-d.size * 0.55, -d.size * 0.1);
+        ctx.lineTo(-d.size * 0.55, -d.size * 0.45);
+        ctx.moveTo(0, -d.size * 0.35);
+        ctx.lineTo(d.size * 0.55, -d.size * 0.35);
+        ctx.lineTo(d.size * 0.55, -d.size * 0.7);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   /** Follow the player, with a little look-ahead in the direction of travel. */
@@ -84,10 +173,68 @@ export class Renderer {
     }
 
     this.drawWorld(race, timeMs);
+    if (race.screen === SCREENS.RACE) this.drawSpeedLines(race, timeMs);
     this.drawHud(race);
     if (race.screen === SCREENS.COUNTDOWN) this.drawCountdown(race);
+    if (race.goFlashMs > 0) this.drawGoFlash(race);
+    this.drawDusk(ctx);
     if (race.paused) this.drawPaused();
     ctx.restore();
+  }
+
+  /** Radial streaks at the screen edges when the player is near top speed. */
+  drawSpeedLines(race, timeMs) {
+    const ctx = this.ctx;
+    const player = race.player;
+    const frac = player.speed / player.topSpeed;
+    if (frac < 0.8) return;
+    const strength = (frac - 0.8) / 0.2;
+    ctx.save();
+    ctx.strokeStyle = `rgba(245, 242, 232, ${0.16 * strength})`;
+    ctx.lineWidth = 2;
+    const cx = VIEW_WIDTH / 2;
+    const cy = VIEW_HEIGHT / 2;
+    for (let i = 0; i < 12; i += 1) {
+      const seed = Math.floor(timeMs / 90) * 31 + i * 7919;
+      const ang = ((seed * 2654435761) % 628) / 100;
+      const r0 = 330 + ((seed * 40503) % 120);
+      const len = 40 + strength * 70;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      ctx.lineTo(cx + Math.cos(ang) * (r0 + len), cy + Math.sin(ang) * (r0 + len));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** The green GO! flash the moment the countdown lights go out. */
+  drawGoFlash(race) {
+    const ctx = this.ctx;
+    const alpha = Math.min(1, race.goFlashMs / 300);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#37d67a';
+    ctx.font = 'bold 92px sans-serif';
+    ctx.fillText('GO!', VIEW_WIDTH / 2, 330);
+    ctx.restore();
+  }
+
+  /** Warm dusk wash + vignette over the world, so the canyon glows. */
+  drawDusk(ctx) {
+    ctx.fillStyle = 'rgba(255, 150, 60, 0.05)';
+    ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+    if (!this.vignette) {
+      const g = ctx.createRadialGradient(
+        VIEW_WIDTH / 2, VIEW_HEIGHT / 2, VIEW_HEIGHT * 0.42,
+        VIEW_WIDTH / 2, VIEW_HEIGHT / 2, VIEW_HEIGHT * 0.95,
+      );
+      g.addColorStop(0, 'rgba(24, 10, 0, 0)');
+      g.addColorStop(1, 'rgba(24, 10, 0, 0.30)');
+      this.vignette = g;
+    }
+    ctx.fillStyle = this.vignette;
+    ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   }
 
   drawWorld(race, timeMs) {
@@ -110,12 +257,25 @@ export class Renderer {
     }
 
     this.drawTrack(ctx, track);
+    this.drawDecor(ctx);
     this.drawSkids(ctx);
     this.drawDust(ctx);
     // Rivals first, player on top.
     for (const car of race.cars) if (car !== race.player) this.drawCar(ctx, car, timeMs);
     this.drawCar(ctx, race.player, timeMs);
+    this.drawSparks(ctx);
     ctx.restore();
+  }
+
+  drawSparks(ctx) {
+    for (const s of this.sparks) {
+      ctx.strokeStyle = `rgba(255, ${190 + Math.floor(60 * s.life)}, 60, ${0.9 * s.life})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * 0.03, s.y - s.vy * 0.03);
+      ctx.stroke();
+    }
   }
 
   drawTrack(ctx, track) {
@@ -126,8 +286,16 @@ export class Renderer {
       for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
       ctx.closePath();
     };
-    // Red/white curbs: two dashed strokes just outside the asphalt edge.
+    // Dirt shoulder: a wide sandy band under everything, so the ribbon
+    // sits in the canyon floor instead of floating on grass.
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(184, 154, 94, 0.5)';
+    ctx.lineWidth = TRACK_HALF_WIDTH * 2 + 74;
+    path(); ctx.stroke();
+    ctx.strokeStyle = '#8a6b42';
+    ctx.lineWidth = TRACK_HALF_WIDTH * 2 + 44;
+    path(); ctx.stroke();
+    // Red/white curbs: two dashed strokes just outside the asphalt edge.
     ctx.setLineDash([46, 46]);
     ctx.lineDashOffset = 0;
     ctx.strokeStyle = COLOURS.curbRed;
@@ -191,20 +359,73 @@ export class Renderer {
     // Shadow.
     ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     roundRect(ctx, -20, -11 + 4, 42, 24, 8); ctx.fill();
-    // Body: a long nose, a cabin, a spoiler — silhouettes differ by colour.
+    // Body: four silhouettes, one per car, so the field reads by shape.
     ctx.fillStyle = car.colour;
-    roundRect(ctx, -21, -12, 42, 24, 8); ctx.fill();
-    ctx.fillStyle = car.accent;
-    roundRect(ctx, -6, -10, 14, 20, 4); ctx.fill();       // cabin band
-    ctx.fillStyle = 'rgba(20, 30, 40, 0.85)';
-    roundRect(ctx, -2, -8, 9, 16, 3); ctx.fill();          // windshield
-    ctx.fillStyle = car.accent;
-    ctx.fillRect(17, -12, 4, 24);                          // front wing
-    ctx.fillStyle = '#222';
-    ctx.fillRect(-21, -13, 4, 5); ctx.fillRect(-21, 8, 4, 5); // spoiler
+    if (car.silhouette === 'wedge') {
+      // VEX: low wedge, pointed nose, oversized rear wing.
+      ctx.beginPath();
+      ctx.moveTo(23, 0);
+      ctx.lineTo(6, -9);
+      ctx.lineTo(-16, -11);
+      ctx.lineTo(-20, -6);
+      ctx.lineTo(-20, 6);
+      ctx.lineTo(-16, 11);
+      ctx.lineTo(6, 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = car.accent;
+      roundRect(ctx, -12, -7, 13, 14, 4); ctx.fill();      // teardrop cabin
+      ctx.fillStyle = 'rgba(20, 30, 40, 0.85)';
+      roundRect(ctx, -4, -6, 7, 12, 3); ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.fillRect(-24, -16, 5, 32);                       // big rear wing
+      ctx.fillStyle = car.accent;
+      ctx.fillRect(-24, -16, 5, 6); ctx.fillRect(-24, 10, 5, 6);
+    } else if (car.silhouette === 'tourer') {
+      // JUNO: long, rounded tourer with a full-length cabin.
+      roundRect(ctx, -22, -11, 44, 22, 10); ctx.fill();
+      ctx.fillStyle = car.accent;
+      roundRect(ctx, -11, -8, 21, 16, 6); ctx.fill();      // long cabin
+      ctx.fillStyle = 'rgba(20, 30, 40, 0.85)';
+      roundRect(ctx, 1, -7, 8, 14, 3); ctx.fill();
+      ctx.fillStyle = car.colour;
+      ctx.fillRect(-22, -4, 3, 8);                         // trunk lip
+    } else if (car.silhouette === 'boxy') {
+      // MOSS: slab-sided box with a tall roof crate.
+      roundRect(ctx, -21, -12, 42, 24, 3); ctx.fill();
+      ctx.fillStyle = car.accent;
+      roundRect(ctx, -9, -9, 19, 18, 3); ctx.fill();       // high roof box
+      ctx.fillStyle = 'rgba(20, 30, 40, 0.85)';
+      roundRect(ctx, 3, -7, 6, 14, 2); ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.fillRect(19, -12, 3, 24);                        // flat nose bar
+    } else {
+      // Player: the classic long-nose racer.
+      roundRect(ctx, -21, -12, 42, 24, 8); ctx.fill();
+      ctx.fillStyle = car.accent;
+      roundRect(ctx, -6, -10, 14, 20, 4); ctx.fill();       // cabin band
+      ctx.fillStyle = 'rgba(20, 30, 40, 0.85)';
+      roundRect(ctx, -2, -8, 9, 16, 3); ctx.fill();          // windshield
+      ctx.fillStyle = car.accent;
+      ctx.fillRect(17, -12, 4, 24);                          // front wing
+      ctx.fillStyle = '#222';
+      ctx.fillRect(-21, -13, 4, 5); ctx.fillRect(-21, 8, 4, 5); // spoiler
+    }
     // Headlights.
     ctx.fillStyle = '#fff8c0';
     ctx.fillRect(20, -9, 2, 4); ctx.fillRect(20, 5, 2, 4);
+    // Contact sparks spit from the flank while a scrape is fresh.
+    if (car.scrape > 0.3 && Math.random() < 0.75) {
+      for (let k = 0; k < 2; k += 1) {
+        const ang = car.heading + (Math.random() - 0.5) * 2.4;
+        const spd = 60 + Math.random() * 130;
+        this.sparks.push({
+          x: car.x + Math.cos(car.heading) * 6, y: car.y + Math.sin(car.heading) * 6,
+          vx: Math.cos(ang) * spd + car.vx * 0.3, vy: Math.sin(ang) * spd + car.vy * 0.3,
+          life: 0.5 + Math.random() * 0.4,
+        });
+      }
+    }
     // Wheels: darker when steering, angled on the front axle.
     ctx.fillStyle = '#141414';
     const steerAngle = car.steerVisual * 0.35;
@@ -265,8 +486,16 @@ export class Renderer {
       this.dust[i].life -= dt * 0.9;
       if (this.dust[i].life <= 0) this.dust.splice(i, 1);
     }
+    for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
+      const s = this.sparks[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= dt * 2.2;
+      if (s.life <= 0) this.sparks.splice(i, 1);
+    }
     if (this.skids.length > 500) this.skids.splice(0, this.skids.length - 500);
     if (this.dust.length > 200) this.dust.splice(0, this.dust.length - 200);
+    if (this.sparks.length > 240) this.sparks.splice(0, this.sparks.length - 240);
   }
 
   /** Record a skid segment from a car's rear wheels. */
@@ -311,17 +540,18 @@ export class Renderer {
     ctx.font = 'bold 26px sans-serif';
     ctx.fillText(`${ORDINALS[pos - 1] ?? pos}  / 4`, 34, 90);
 
-    // Top-centre: race clock + best lap.
-    this.panel(ctx, VIEW_WIDTH / 2 - 150, 16, 300, 92);
+    // Top-centre: race clock + best lap. The panel is tall enough for all
+    // three lines — the LAST LAP line used to sit on the panel's edge.
+    this.panel(ctx, VIEW_WIDTH / 2 - 150, 16, 300, 118);
     ctx.textAlign = 'center';
     ctx.fillStyle = COLOURS.hudText;
     ctx.font = 'bold 30px sans-serif';
-    ctx.fillText(formatTime(race.raceMs), VIEW_WIDTH / 2, 52);
+    ctx.fillText(formatTime(race.raceMs), VIEW_WIDTH / 2, 54);
     ctx.font = '20px sans-serif';
     ctx.fillStyle = 'rgba(245, 242, 232, 0.8)';
-    ctx.fillText(`BEST LAP  ${formatTime(race.bestLapMs)}`, VIEW_WIDTH / 2, 84);
+    ctx.fillText(`BEST LAP  ${formatTime(race.bestLapMs)}`, VIEW_WIDTH / 2, 86);
     if (race.lastLapMs !== null) {
-      ctx.fillText(`LAST LAP  ${formatTime(race.lastLapMs)}`, VIEW_WIDTH / 2, 108);
+      ctx.fillText(`LAST LAP  ${formatTime(race.lastLapMs)}`, VIEW_WIDTH / 2, 112);
     }
 
     // Bottom-right: big speed readout + speed bar.

@@ -5,8 +5,8 @@
 import { Car } from './car.js';
 import { RivalDriver } from './ai.js';
 import {
-  COUNTDOWN_MS, LIGHT_MS, PLAYER_ACCEL, PLAYER_COLOUR, PLAYER_ACCENT,
-  PLAYER_TOP_SPEED, RIVALS, TOTAL_LAPS,
+  CAR_RADIUS, COUNTDOWN_MS, GO_FLASH_MS, LIGHT_MS, PLAYER_ACCEL, PLAYER_COLOUR, PLAYER_ACCENT,
+  PLAYER_SILHOUETTE, PLAYER_TOP_SPEED, RIVALS, TOTAL_LAPS,
 } from './config.js';
 
 export const SCREENS = { TITLE: 'title', COUNTDOWN: 'countdown', RACE: 'race', RESULTS: 'results' };
@@ -36,6 +36,7 @@ export class Race {
     this.lastLapMs = null;
     this.results = [];
     this.positions = [];
+    this.goFlashMs = 0;       // green GO! flash, set when the lights go out
     this.autoDrive = false;   // screenshot mode: the game drives the player
     this.paused = false;
     this.message = '';
@@ -63,7 +64,7 @@ export class Race {
       if (slot.isPlayer) {
         const car = new Car({
           x: px, y: py, heading, colour: PLAYER_COLOUR, accent: PLAYER_ACCENT,
-          name: 'YOU', topSpeed: PLAYER_TOP_SPEED, accel: PLAYER_ACCEL,
+          name: 'YOU', topSpeed: PLAYER_TOP_SPEED, accel: PLAYER_ACCEL, silhouette: PLAYER_SILHOUETTE,
         });
         car.trackS = ((slot.s % this.track.length) + this.track.length) % this.track.length;
         this.player = car;
@@ -72,7 +73,7 @@ export class Race {
         const spec = RIVALS[rivalIndex];
         const car = new Car({
           x: px, y: py, heading, colour: spec.colour, accent: spec.accent,
-          name: spec.name, topSpeed: 0, accel: 0,
+          name: spec.name, topSpeed: 0, accel: 0, silhouette: spec.silhouette,
         });
         car.trackS = ((slot.s % this.track.length) + this.track.length) % this.track.length;
         this.cars.push(car);
@@ -109,6 +110,43 @@ export class Race {
     return this.positions.indexOf(this.player) + 1;
   }
 
+  /**
+   * Car-to-car contact: cars are circles. Overlapping cars are pushed apart
+   * and trade the velocity component along the line between them, damped —
+   * a scrape costs both cars a little speed and lights up their scrape flag
+   * so the renderer can throw sparks.
+   */
+  resolveCollisions() {
+    const minDist = CAR_RADIUS * 2;
+    for (let i = 0; i < this.cars.length; i += 1) {
+      for (let j = i + 1; j < this.cars.length; j += 1) {
+        const a = this.cars[i];
+        const b = this.cars[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist >= minDist || dist === 0) continue;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const push = (minDist - dist) / 2;
+        a.x -= nx * push; a.y -= ny * push;
+        b.x += nx * push; b.y += ny * push;
+        const relVx = b.vx - a.vx;
+        const relVy = b.vy - a.vy;
+        const relAlong = relVx * nx + relVy * ny;
+        if (relAlong < 0) {
+          const impulse = -relAlong * 0.72;
+          a.vx -= nx * impulse; a.vy -= ny * impulse;
+          b.vx += nx * impulse; b.vy += ny * impulse;
+          a.vx *= 0.94; a.vy *= 0.94;
+          b.vx *= 0.94; b.vy *= 0.94;
+        }
+        a.scrape = 1;
+        b.scrape = 1;
+      }
+    }
+  }
+
   update(dt, input) {
     if (this.screen === SCREENS.COUNTDOWN) {
       this.countdownMs -= dt * 1000;
@@ -116,12 +154,14 @@ export class Race {
         this.screen = SCREENS.RACE;
         this.raceMs = 0;
         this.lapStartMs = 0;
+        this.goFlashMs = GO_FLASH_MS;
       }
       return;
     }
     if (this.screen !== SCREENS.RACE || this.paused) return;
     this.raceMs += dt * 1000;
     if (this.messageMs > 0) this.messageMs -= dt * 1000;
+    if (this.goFlashMs > 0) this.goFlashMs -= dt * 1000;
 
     // Player input (or the auto-driver in screenshot mode).
     const drive = this.autoDrive ? this.autoDriveInput() : input;
@@ -134,8 +174,9 @@ export class Race {
       }, this.track);
     }
     for (const driver of this.drivers) {
-      if (!driver.car.finished) driver.update(dt, this.track, this.player.totalProgress, this.raceMs);
+      if (!driver.car.finished) driver.update(dt, this.track, this.player.totalProgress, this.raceMs, this.cars);
     }
+    this.resolveCollisions();
 
     // Lap bookkeeping for the player.
     const lap = Math.min(TOTAL_LAPS, this.player.lap);
@@ -178,7 +219,7 @@ export class Race {
     let diff = want - car.heading;
     while (diff > Math.PI) diff -= 2 * Math.PI;
     while (diff < -Math.PI) diff += 2 * Math.PI;
-    const target = bend > 0.0012 ? 250 : car.topSpeed;
+    const target = car.offTrack ? 250 : Math.max(150, car.topSpeed / (1 + bend * 900));
     return {
       up: car.speed < target,
       down: car.speed > target + 50,
@@ -194,12 +235,14 @@ export class Race {
     this.screen = SCREENS.RACE;
     this.raceMs = 0;
     if (stage === 'race') {
-      // Mid-pack, lap 1, half a lap in, racing the field.
-      this.placeCarAt(this.player, 0.42, -18, 260);
-      this.placeCarAt(this.cars[1], 0.42, 26, 240);
-      this.placeCarAt(this.cars[2], 0.415, -30, 230);
-      this.placeCarAt(this.cars[3], 0.43, 10, 250);
-      this.player.totalProgress = 0.42 * this.track.length;
+      // Mid-pack, lap 1, staged just before the top S-curves so the settle
+      // drive carries the whole field into the bend for the cover shot —
+      // four different silhouettes cornering together, not a straight.
+      this.placeCarAt(this.player, 0.30, -18, 260);
+      this.placeCarAt(this.cars[1], 0.30, 26, 240);
+      this.placeCarAt(this.cars[2], 0.295, -30, 230);
+      this.placeCarAt(this.cars[3], 0.31, 10, 250);
+      this.player.totalProgress = 0.30 * this.track.length;
       this.autoDrive = true;
     } else if (stage === 'finish') {
       // Final lap, player leading, metres from the chequered flag. Staged

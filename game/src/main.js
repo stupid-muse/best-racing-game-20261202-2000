@@ -76,11 +76,15 @@ function frame(now) {
     race.update(dt, input);
   }
 
-  // Camera: wide for the cover shot, close chase cam otherwise.
+  // Camera: wide for the cover shot; in play the chase cam pulls back as
+  // speed builds (0.85 standing still, 0.72 flat out) so speed is felt.
   if (race.screen === SCREENS.TITLE || race.screen === SCREENS.RESULTS) {
     // Title/results place their own camera; leave it alone.
-  } else {
+  } else if (params.shot === 'race') {
     renderer.follow(race.player, coverZoom, dt);
+  } else {
+    const speedFrac = Math.min(1, race.player.speed / race.player.topSpeed);
+    renderer.follow(race.player, 0.85 - 0.13 * speedFrac, dt);
   }
 
   // Skid marks while sliding or drifting.

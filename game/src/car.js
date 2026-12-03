@@ -10,11 +10,13 @@ import {
 } from './config.js';
 
 export class Car {
-  constructor({ x, y, heading, colour, accent, name, topSpeed, accel }) {
+  constructor({ x, y, heading, colour, accent, name, topSpeed, accel, silhouette }) {
     this.x = x; this.y = y;
     this.heading = heading;
     this.vx = 0; this.vy = 0;
     this.colour = colour; this.accent = accent; this.name = name;
+    this.silhouette = silhouette || 'classic';
+    this.scrape = 0;            // 0..1, set to 1 on car-to-car contact, decays
     this.topSpeed = topSpeed; this.accel = accel;
     this.steer = 0;             // -1 (left) .. 1 (right), smoothed by update
     this.steerVisual = 0;
@@ -84,6 +86,7 @@ export class Car {
 
     this.x += this.vx * dt;
     this.y += this.vy * dt;
+    if (this.scrape > 0) this.scrape = Math.max(0, this.scrape - dt * 1.6);
 
     // Where am I on the track? Progress is odometry: project this frame's
     // displacement onto the track tangent at the last known position, so it
